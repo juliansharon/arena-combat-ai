@@ -19,3 +19,6 @@ fighting_db/
 
 # Local Claude project state, not for the repo
 .claude/
+
+# Per-fight audit logs — generated at runtime
+logs/

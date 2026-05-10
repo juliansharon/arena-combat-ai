@@ -8,10 +8,15 @@ in retriever.py do the *gating*. Three layers, one decision.
 import json
 import re
 
+import structlog
 from langchain_ollama import ChatOllama
 from langchain_core.messages import SystemMessage, HumanMessage
 
-from retriever import GameState, retrieve, state_to_query
+from retriever import GameState, retrieve, state_to_query, allowed_intents
+from logging_setup import setup_logging
+
+setup_logging()
+log = structlog.get_logger()
 
 
 CHAT_MODEL = "llama3.1:8b"
@@ -159,6 +164,32 @@ Pick the best move now. The hints above override any conflicting tactic."""
         HumanMessage(content=user_msg),
     ])
     decision = _parse_response(response.content)
+
+    # Structured audit log: one JSON line per decision capturing everything
+    # we'd need to debug a misbehaving turn after the fact.
+    log.info(
+        "decision",
+        style=style,
+        state={
+            "hp": state.hp,
+            "stamina": state.stamina,
+            "distance": state.distance,
+            "opp_hp": state.opp_hp,
+        },
+        allowed_intents=allowed_intents(state),
+        retrieved=[
+            {
+                "title": d.metadata["title"],
+                "intent": d.metadata["intent"],
+                "score": float(s),
+            }
+            for d, s in results
+        ],
+        hints=tactical_hints(state),
+        move=decision["move"],
+        reasoning=decision["reasoning"],
+    )
+
     if not quiet:
         print(f"\n>>> [{style}] DECISION: {decision['move']}")
         print(f"    reasoning: {decision['reasoning']}")

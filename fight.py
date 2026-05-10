@@ -8,9 +8,11 @@ Two consumers:
 """
 
 import random
+import time
 from dataclasses import dataclass, asdict
 from typing import Iterator
 
+import structlog
 from rich.console import Console
 from rich.panel import Panel
 from rich.columns import Columns
@@ -19,6 +21,10 @@ from rich.align import Align
 
 from retriever import GameState
 from agent import decide_move
+from logging_setup import open_fight_log, close_fight_log
+
+
+log = structlog.get_logger()
 
 
 console = Console()
@@ -102,7 +108,23 @@ def fight_events(style_a: str = "brawler", style_b: str = "brawler",
     b = Fighter(name=f"{style_b.capitalize()}-B", style=style_b)
     distance = 2
 
-    yield {"type": "start", **_state_payload(a, b, distance)}
+    fight_id = f"{int(time.time())}_{style_a}_vs_{style_b}"
+    log_handler = open_fight_log(fight_id)
+    structlog.contextvars.bind_contextvars(fight_id=fight_id)
+    log.info("fight_start", style_a=style_a, style_b=style_b)
+
+    try:
+        yield {"type": "start", "fight_id": fight_id, **_state_payload(a, b, distance)}
+        yield from _run_fight(a, b, distance, max_turns)
+    finally:
+        log.info("fight_end", final_a_hp=a.hp, final_b_hp=b.hp)
+        structlog.contextvars.unbind_contextvars("fight_id")
+        close_fight_log(log_handler)
+
+
+def _run_fight(a: Fighter, b: Fighter, distance: int, max_turns: int) -> Iterator[dict]:
+    """The actual turn loop, separated so the wrapper can manage logging
+    setup/teardown via try/finally without nesting the loop."""
 
     for turn in range(1, max_turns + 1):
         order = [(a, b), (b, a)]
@@ -120,14 +142,14 @@ def fight_events(style_a: str = "brawler", style_b: str = "brawler",
             yield {"type": "thinking", "actor": actor.name}
             decision = decide_move(perspective(actor, target, distance),
                                    style=actor.style, quiet=True)
-            distance, log = apply_move(actor, target, decision["move"], distance)
+            distance, log_msg = apply_move(actor, target, decision["move"], distance)
             yield {
                 "type": "action",
                 "actor": actor.name,
                 "target": target.name,
                 "move": decision["move"],
                 "reasoning": decision["reasoning"],
-                "log": log,
+                "log": log_msg,
                 **_state_payload(a, b, distance),
             }
             if target.hp <= 0:
